@@ -1,0 +1,13 @@
+node_modules/
+dist/
+*.js.map
+*.d.ts.map
+.env
+.env.*
+coverage/
+.DS_Store
+*.tsbuildinfo
+*.log
+.eslintcache
+tmp/
+test/output/

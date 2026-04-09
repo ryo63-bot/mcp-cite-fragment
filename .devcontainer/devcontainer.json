@@ -1,0 +1,13 @@
+{
+  "name": "text-fragment-mcp",
+  "image": "node:22-slim",
+  "postCreateCommand": "npm install",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "dbaeumer.vscode-eslint",
+        "esbenp.prettier-vscode"
+      ]
+    }
+  }
+}
