@@ -38,6 +38,17 @@ jobs:
       - run: npm test
       - if: matrix.node-version == 22
         run: npm run eval
+      - name: Check sandboxed Chrome startup before browser assertions
+        if: matrix.node-version == 22
+        run: |
+          google-chrome --version
+          node --input-type=module <<'JS'
+          import { chromium } from 'playwright-core';
+          const browser = await chromium.launch({
+            channel: 'chrome', chromiumSandbox: true, timeout: 60000,
+          });
+          await browser.close();
+          JS
       - if: matrix.node-version == 22
         run: npm run test:browser
 
