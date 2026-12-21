@@ -14,18 +14,55 @@ After:  [Source](https://example.com/article#:~:text=引用テキスト)
         クリックすると該当箇所が黄色ハイライトされた状態で表示される
 ```
 
+[v1.3〜v1.5の拡張方針と認証設計](docs/gemini-decisions.md) に従い、原文照合と根拠検索はGoogle認証なしで動作する。Gemini Decision 2 による評価は明示的に有効化した場合だけ使う。
+
 ## 提供ツール
 
 | ツール | 用途 | 主な利用シーン |
 |---|---|---|
+| `find_evidence` | 根拠候補をローカル検索 | 引用の原文が分からない場合 |
 | `verify_claims` | 複数の主張を一括でソース文書と照合 | 調査レポートの全主張を一度に検証 |
 | `generate_text_fragment` | 単一の引用テキストからFragment URLを生成 | 個別の引用リンク作成 |
 | `check_fragment_url` | 生成済みFragment URLの有効性検証 | ページ更新後のリンク切れ確認 |
 | `highlight_pdf` | PDF内の該当テキストに黄色ハイライト注釈を追加して保存 | レビュー用のPDF配布 |
 
+### `find_evidence` と意味判定
+
+原文が不明なときは `find_evidence` に次の形式で渡す。
+
+```json
+{"url":"https://example.org/report","claim":"営業利益が約2割伸びた","top_k":3}
+```
+
+出典の取得後、候補をローカルで順位付けする。日本語の文字2-gramと英数語を使い、BM25で検索する。完全一致がある場合はその開始位置の候補を優先する。`top_k` は1〜5、既定3。候補の `score` は検索スコアであり支持確率ではない。`source_version` と `id` の組で原文範囲を特定する。HTMLでは見出しや表行、PDFではページ番号を取得できる範囲で保持する。同じ抜粋が複数ある場合やURLが長すぎる場合、HTML候補のリンクを省略する。文字の重なりがない意訳は検索できないことがある。
+
+`verify_claims` の `mode` は以下から選ぶ。
+
+| モード | ローカル処理 | Google送信を許可した場合 |
+|---|---|---|
+| `exact`（既定） | 原文照合 | 送信しない |
+| `semantic` | 原文照合と根拠候補検索 | 根拠候補の選択（selected / no_match） |
+| `verify` | 原文照合と根拠候補検索 | 支持・矛盾・情報不足の判定（supported / contradicted / insufficient） |
+
+```json
+{
+  "mode": "verify",
+  "allow_external": true,
+  "claims": [{"url":"https://example.org/report","claim":"営業利益が約2割伸びた"}]
+}
+```
+
+`status` と `summary` は従来どおり原文の一致だけを示す。意訳では `status: not_found` と `assessment.status: supported` が両立する。`candidates` は検索結果、`evidence` はモデルが選んだ候補。未許可・障害・判断保留時は `assessment.status: not_evaluated` と `reason` を確認する。判定は抽出した候補の範囲に限られる。公開前に必ず原文を確認する。
+
+Google送信には運用者による [ADCと公開URLの設定](docs/gemini-decisions.md) と、リクエストごとの `allow_external: true` が必要。送信可能な公開情報だけを対象とし、機密情報には指定しない。
+
 ### `verify_claims` (推奨: 調査タスクのメインツール)
 
-複数の主張を一括でソース文書と照合する。同一URLへの複数の主張はページを1回だけ取得する。
+複数の主張を一括でソース文書と照合する。1回の呼び出しで最大4件（同一オリジンは最大2件）を並列取得し、入力順で結果を返す。同一URLは取得に失敗してもバッチ内では再取得せず、次の呼び出しで再試行する。正規化した本文は言語ごとに再利用する。
+
+同じプロセスの `verify_claims` と `generate_text_fragment` 間では、抽出した本文が25万文字以下の文書を最大16件保持する。配信元の `max-age` の範囲内で最長60秒間再利用し、期限切れや `no-cache` の場合はETagがあれば条件付きで再取得する。`no-store`、`private`、Vary、Set-Cookie付きの応答は保存しない。
+
+PDFの引用が複数ページにまたがる場合、`verify_claims` と `generate_text_fragment` は開始ページの `page_number` に加えて `end_page_number` を返す。リンクは開始ページを開く。
 
 ```json
 // 入力
@@ -102,6 +139,39 @@ After:  [Source](https://example.com/article#:~:text=引用テキスト)
 }
 ```
 
+### 引用元の情報を再利用する
+
+`verify_claims` の各要素に `quote` を指定すると、その原文を検索する。例えば `{"url":"https://example.org/news","claim":"売上が伸びた","quote":"売上高は前年比10%増加した"}` の場合、`verified` は quote の文字列照合が成功したことを示す。意味判定は `assessment` に分けて返す。
+
+両ツールとも、結果の `source_version`（抽出本文のSHA-256）、`start_index` と `end_index`（UTF-16、0起点、終端を含まない）、PDFの `page_number`（入力名は `page_hint`、1起点）を次回の入力に使える。PDF本文は各ページを改行1つで連結する。引用文との一致を確認し、位置が使えた場合に `hint_used: true` を返す。版違い・位置不一致で複数候補が残ると単発生成は `AMBIGUOUS`、一括照合は `not_found` と理由を返す。位置指定を省略した場合は従来どおり先頭候補を使用する。
+
+`generate_text_fragment` には抽出済みの全文も渡せる。HTMLは `source_text`、PDFはページ順の文字列配列 `source_pages` を使う。
+
+```json
+{"url":"https://example.org/report.pdf","source_pages":["表紙","売上高は前年比10%増加した"],"page_hint":2,"cited_text":"売上高は前年比10%増加した"}
+```
+
+この場合はネットワーク接続も共有キャッシュへの書き込みも行わない。`source_origin: "provided"` は公開先未確認、`"remote"` はサーバーが取得した文書（キャッシュ含む）を示す。
+
+### `check_fragment_url`
+
+```json
+{"fragment_url":"https://example.org/news#:~:text=quick%20brown,fox","browser":true}
+```
+
+HTMLの単一のtextディレクティブが対象。文書キャッシュを破棄して再取得し、前後の文脈・開始句・終了句を確認する。通常は抽出本文の照合結果を `valid` として返す。ブラウザの単語境界などは再現しない。
+
+`browser: true` の場合は別ページからリンクをクリックしてChromeの画面内でハイライトの色が変化するかを確認する。`valid` は表示を検出した場合だけtrueとなる。本文照合結果は `text_found` で別途確認できる。`browser_status` は highlighted、not_highlighted、unavailable（Chrome起動・実行失敗）、not_run（入力・取得エラー）、not_requested のいずれか。重複箇所の意味上の正しさは判定しない。
+
+Chromeのインストールが必要。別の実行ファイルには環境変数 `CITE_CHROME_PATH` を設定する。標準DockerイメージにChromeは含まれない。隔離したブラウザに取得済みHTMLを渡し、JavaScriptや外部リソースを無効化するため、動的ページや外部CSS適用後の実表示とは異なる場合がある。PDFビューアは対象外。
+
+### 性能計測
+
+- `npm run bench:decisions` で20件の直列処理と一括処理を比較する。既定は模擬判定。[実APIの計測手順と結果](docs/gemini-decisions.md) も参照。
+- `npm run bench` で模擬通信と文字列検索のp50・p95を計測する。初回を除く20回。実サイトへの接続は行わない。
+- `npm run test:browser` で日英・段落間の移動と不成立の例をChromeで検証する。
+- `CITE_METRICS=1 npm start` で処理ごとの経過時間（ms）を標準エラーにJSON出力する。URL・本文は計測ログに含めない。並列区間の合計とバッチ全体の所要時間は異なる。
+
 ### `highlight_pdf`
 
 ```json
@@ -121,7 +191,7 @@ After:  [Source](https://example.com/article#:~:text=引用テキスト)
 
 ### 前提条件
 
-- Node.js 18+ (`Intl.Segmenter` の日本語対応に必要)
+- Node.js 20.16以降の20系、または22.3以上（PDF解析の要件。22系推奨）
 - `qpdf` (暗号化PDFのハイライトに必要。オプション)
 
 ```bash
@@ -134,8 +204,10 @@ apt-get install qpdf
 
 ### Claude Code
 
+以下は GitHub Releases の v1.5.0 配布ファイルを直接指定する。
+
 ```bash
-claude mcp add --transport stdio cite-fragment -- npx -y mcp-cite-fragment
+claude mcp add --transport stdio cite-fragment -- npx -y https://github.com/ryo63-bot/mcp-cite-fragment/releases/download/v1.5.0/mcp-cite-fragment-1.5.0.tgz
 ```
 
 これだけで完了。次回の Claude Code セッションから `verify_claims` 等のツールが利用可能になる。
@@ -144,13 +216,13 @@ claude mcp add --transport stdio cite-fragment -- npx -y mcp-cite-fragment
 
 ```bash
 # ローカル (デフォルト) — このプロジェクトの自分だけ
-claude mcp add --transport stdio cite-fragment -- npx -y mcp-cite-fragment
+claude mcp add --transport stdio cite-fragment -- npx -y https://github.com/ryo63-bot/mcp-cite-fragment/releases/download/v1.5.0/mcp-cite-fragment-1.5.0.tgz
 
 # プロジェクト共有 — .mcp.json に保存、チーム全員が利用可能
-claude mcp add --transport stdio --scope project cite-fragment -- npx -y mcp-cite-fragment
+claude mcp add --transport stdio --scope project cite-fragment -- npx -y https://github.com/ryo63-bot/mcp-cite-fragment/releases/download/v1.5.0/mcp-cite-fragment-1.5.0.tgz
 
 # ユーザー全体 — すべてのプロジェクトで利用可能
-claude mcp add --transport stdio --scope user cite-fragment -- npx -y mcp-cite-fragment
+claude mcp add --transport stdio --scope user cite-fragment -- npx -y https://github.com/ryo63-bot/mcp-cite-fragment/releases/download/v1.5.0/mcp-cite-fragment-1.5.0.tgz
 ```
 
 ### Claude Desktop
@@ -163,7 +235,7 @@ claude mcp add --transport stdio --scope user cite-fragment -- npx -y mcp-cite-f
   "mcpServers": {
     "cite-fragment": {
       "command": "npx",
-      "args": ["-y", "mcp-cite-fragment"]
+      "args": ["-y", "https://github.com/ryo63-bot/mcp-cite-fragment/releases/download/v1.5.0/mcp-cite-fragment-1.5.0.tgz"]
     }
   }
 }
@@ -184,15 +256,15 @@ claude mcp add --transport stdio --scope user cite-fragment -- npx -y mcp-cite-f
 ```bash
 # Claude Code の場合
 claude mcp list
-# cite-fragment: npx -y mcp-cite-fragment - ✓ Connected と表示されれば成功
+# cite-fragment: npx -y https://github.com/ryo63-bot/mcp-cite-fragment/releases/download/v1.5.0/mcp-cite-fragment-1.5.0.tgz - ✓ Connected と表示されれば成功
 ```
 
 ### ソースからビルド (開発者向け)
 
 ```bash
-git clone https://github.com/ryo63-bot/mcp-cite-fragment
+git clone --branch v1.5.0 https://github.com/ryo63-bot/mcp-cite-fragment
 cd mcp-cite-fragment
-npm install
+npm ci
 npm run build
 
 # ローカルビルドを直接指定して接続
@@ -262,11 +334,11 @@ Web検索で情報を引用する際、以下を実行すること:
 └───────────────────┬──────────────────────────────────────┘
                     │ stdio (JSON-RPC)
 ┌───────────────────▼──────────────────────────────────────┐
-│  Cite-Fragment MCP Server (Node.js 18+)                  │
+│  Cite-Fragment MCP Server (Node.js 22推奨)                  │
 │                                                          │
 │  ┌─────────────────────────────────────────────────────┐ │
 │  │  Tools                                              │ │
-│  │  verify_claims | generate | check | highlight_pdf   │ │
+│  │  find_evidence | verify_claims | generate | check | highlight_pdf   │ │
 │  └─────────────────────┬───────────────────────────────┘ │
 │                        ↓                                 │
 │  ┌─────────────────────────────────────────────────────┐ │
@@ -306,7 +378,7 @@ npm run format       # Prettier
 ```
 src/
 ├── index.ts                  # エントリポイント (stdio接続)
-├── server.ts                 # MCPサーバー定義 (4ツール登録)
+├── server.ts                 # MCPサーバー定義 (5ツール登録)
 ├── types.ts                  # 型定義 (Lang, LangConfig, 入出力型)
 ├── tools/
 │   ├── generate.ts           # generate_text_fragment 実装

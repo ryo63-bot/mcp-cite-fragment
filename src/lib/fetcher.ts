@@ -2,7 +2,7 @@ const MAX_RESPONSE_SIZE = 5 * 1024 * 1024; // 5MB
 const PDF_MAX_SIZE = 20 * 1024 * 1024; // 20MB for PDFs
 const FETCH_TIMEOUT = 10_000; // 10s
 const PDF_FETCH_TIMEOUT = 30_000; // 30s for PDFs
-const USER_AGENT = 'MCPCiteFragment/1.0 (+https://github.com/ryo63-bot/mcp-cite-fragment)';
+const USER_AGENT = 'MCPCiteFragment/1.5 (+https://github.com/ryo63-bot/mcp-cite-fragment)';
 
 const ROBOTS_TIMEOUT = 5_000; // 5s
 const robotsCache = new Map<string, { disallowedPaths: string[]; fetchedAt: number }>();
@@ -24,31 +24,28 @@ export async function isDisallowedByRobots(url: string): Promise<boolean> {
       return matchesDisallow(parsed.pathname, cached.disallowedPaths);
     }
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), ROBOTS_TIMEOUT);
-
-    try {
-      const res = await fetch(`${origin}/robots.txt`, {
-        signal: controller.signal,
-        headers: { 'User-Agent': USER_AGENT },
-      });
-
-      if (!res.ok) {
-        // No robots.txt or error → assume allowed
-        robotsCache.set(origin, { disallowedPaths: [], fetchedAt: Date.now() });
-        return false;
-      }
-
-      const text = await res.text();
-      const disallowedPaths = parseRobotsTxt(text);
-      robotsCache.set(origin, { disallowedPaths, fetchedAt: Date.now() });
-      return matchesDisallow(parsed.pathname, disallowedPaths);
-    } finally {
-      clearTimeout(timeout);
+    let pending = robotsPending.get(origin);
+    if (!pending) {
+      pending = loadRobots(origin).finally(() => robotsPending.delete(origin));
+      robotsPending.set(origin, pending);
     }
+    return matchesDisallow(parsed.pathname, await pending);
   } catch {
     return false;
   }
+}
+
+const robotsPending = new Map<string, Promise<string[]>>();
+
+async function loadRobots(origin: string) {
+  const res = await fetch(`${origin}/robots.txt`, {
+    signal: AbortSignal.timeout(ROBOTS_TIMEOUT),
+    headers: { 'User-Agent': USER_AGENT },
+  });
+  const disallowedPaths = res.ok ? parseRobotsTxt(await res.text()) : [];
+  if (robotsCache.size >= 256) robotsCache.delete(robotsCache.keys().next().value!);
+  robotsCache.set(origin, { disallowedPaths, fetchedAt: Date.now() });
+  return disallowedPaths;
 }
 
 function parseRobotsTxt(text: string): string[] {
@@ -91,6 +88,11 @@ export function isPdfUrl(url: string): boolean {
 }
 
 export async function fetchPage(url: string): Promise<string> {
+  const result = await requestPage(url);
+  return result.body!;
+}
+
+export async function requestPage(url: string, etag?: string) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
 
@@ -98,12 +100,15 @@ export async function fetchPage(url: string): Promise<string> {
     const res = await fetch(url, {
       signal: controller.signal,
       headers: {
+        ...(etag && { 'If-None-Match': etag }),
         'User-Agent': USER_AGENT,
         'Accept-Language': 'ja,en',
         Accept: 'text/html',
       },
     });
 
+    if (etag && res.status === 304)
+      return { redirected: res.redirected, headers: res.headers, body: null };
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}: ${res.statusText}`);
     }
@@ -118,13 +123,18 @@ export async function fetchPage(url: string): Promise<string> {
       throw new Error(`Response too large: ${html.length} chars`);
     }
 
-    return html;
+    return { redirected: res.redirected, headers: res.headers, body: html };
   } finally {
     clearTimeout(timeout);
   }
 }
 
 export async function fetchPdf(url: string): Promise<Buffer> {
+  const result = await requestPdf(url);
+  return result.body!;
+}
+
+export async function requestPdf(url: string, etag?: string) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), PDF_FETCH_TIMEOUT);
 
@@ -132,11 +142,14 @@ export async function fetchPdf(url: string): Promise<Buffer> {
     const res = await fetch(url, {
       signal: controller.signal,
       headers: {
+        ...(etag && { 'If-None-Match': etag }),
         'User-Agent': USER_AGENT,
         Accept: 'application/pdf',
       },
     });
 
+    if (etag && res.status === 304)
+      return { redirected: res.redirected, headers: res.headers, body: null };
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}: ${res.statusText}`);
     }
@@ -151,7 +164,7 @@ export async function fetchPdf(url: string): Promise<Buffer> {
       throw new Error(`PDF too large: ${arrayBuf.byteLength} bytes`);
     }
 
-    return Buffer.from(arrayBuf);
+    return { redirected: res.redirected, headers: res.headers, body: Buffer.from(arrayBuf) };
   } finally {
     clearTimeout(timeout);
   }

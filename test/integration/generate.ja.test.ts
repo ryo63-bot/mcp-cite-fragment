@@ -5,12 +5,13 @@ vi.mock('../../src/lib/fetcher.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/lib/fetcher.js')>();
   return {
     ...actual,
-    fetchPage: vi.fn(),
+    requestPage: vi.fn(),
+    isDisallowedByRobots: vi.fn().mockResolvedValue(false),
   };
 });
 
-import { fetchPage } from '../../src/lib/fetcher.js';
-const mockFetchPage = vi.mocked(fetchPage);
+import { requestPage } from '../../src/lib/fetcher.js';
+const mockFetchPage = vi.mocked(requestPage);
 
 function wrapHtml(body: string, lang = 'ja'): string {
   return `<!DOCTYPE html><html lang="${lang}"><head><title>テスト</title></head><body><article>${body}</article></body></html>`;
@@ -22,10 +23,8 @@ beforeEach(() => {
 
 describe('generate_text_fragment Japanese integration', () => {
   test('unique Japanese match returns fragment URL', async () => {
-    const html = wrapHtml(
-      '<p>人工知能技術が急速に発展しており、世界中で注目されています。</p>',
-    );
-    mockFetchPage.mockResolvedValue(html);
+    const html = wrapHtml('<p>人工知能技術が急速に発展しており、世界中で注目されています。</p>');
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.jp/article',
@@ -46,7 +45,7 @@ describe('generate_text_fragment Japanese integration', () => {
     const html = wrapHtml(
       '<p>日本の技術革新は世界をリードしています。特にロボット工学の分野では先進的な研究が行われています。</p>',
     );
-    mockFetchPage.mockResolvedValue(html);
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.jp/article',
@@ -63,7 +62,7 @@ describe('generate_text_fragment Japanese integration', () => {
     const longText =
       'この技術は世界中で急速に普及しており様々な分野で活用されている状況が続いています';
     const html = wrapHtml(`<p>${longText}</p>`);
-    mockFetchPage.mockResolvedValue(html);
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.jp/article',
@@ -78,10 +77,8 @@ describe('generate_text_fragment Japanese integration', () => {
   });
 
   test('full-width alphanumeric normalization matches half-width', async () => {
-    const html = wrapHtml(
-      '<p>最新のＡＩ技術を活用したシステムが登場しました。</p>',
-    );
-    mockFetchPage.mockResolvedValue(html);
+    const html = wrapHtml('<p>最新のＡＩ技術を活用したシステムが登場しました。</p>');
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.jp/article',
@@ -95,10 +92,8 @@ describe('generate_text_fragment Japanese integration', () => {
   });
 
   test('katakana/hiragana normalization matches', async () => {
-    const html = wrapHtml(
-      '<p>プログラミング学習の重要性が高まっています。</p>',
-    );
-    mockFetchPage.mockResolvedValue(html);
+    const html = wrapHtml('<p>プログラミング学習の重要性が高まっています。</p>');
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.jp/article',
@@ -115,7 +110,7 @@ describe('generate_text_fragment Japanese integration', () => {
     const html = wrapHtml(
       '<p>技術の発展により生活が変わった。新しい技術の発展は社会を変えた。</p>',
     );
-    mockFetchPage.mockResolvedValue(html);
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.jp/article',
@@ -132,7 +127,7 @@ describe('generate_text_fragment Japanese integration', () => {
 
   test('TEXT_TOO_SHORT for text under 4 chars (Japanese threshold)', async () => {
     const html = wrapHtml('<p>技術が発展しています。</p>');
-    mockFetchPage.mockResolvedValue(html);
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.jp/article',
@@ -146,10 +141,8 @@ describe('generate_text_fragment Japanese integration', () => {
   });
 
   test('NOT_FOUND when cited text is missing from Japanese page', async () => {
-    const html = wrapHtml(
-      '<p>今日は天気がとても良いです。散歩に出かけましょう。</p>',
-    );
-    mockFetchPage.mockResolvedValue(html);
+    const html = wrapHtml('<p>今日は天気がとても良いです。散歩に出かけましょう。</p>');
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.jp/article',
@@ -166,7 +159,7 @@ describe('generate_text_fragment Japanese integration', () => {
     const html = wrapHtml(
       '<p>最新のMachine Learning技術により、自然言語処理の精度が大幅に向上しました。Deep Learningの応用範囲も広がっています。</p>',
     );
-    mockFetchPage.mockResolvedValue(html);
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.jp/article',

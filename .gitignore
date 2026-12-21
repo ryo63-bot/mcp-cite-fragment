@@ -11,3 +11,12 @@ coverage/
 .eslintcache
 tmp/
 test/output/
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+application_default_credentials.json
+service-account*.json
+credentials.json
+*.tgz

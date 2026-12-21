@@ -23,9 +23,26 @@ export async function extractPdfText(buffer: Buffer): Promise<PdfExtractResult> 
 
     return {
       pages,
-      fullText: result.text,
+      fullText: pages.map((page) => page.text).join('\n'),
     };
   } finally {
     await parser.destroy();
   }
+}
+
+export function pdfRange(pages: PdfPage[], start: number, end: number) {
+  let offset = 0;
+  let first: number | undefined;
+  for (const page of pages) {
+    const limit = offset + page.text.length;
+    if (start < limit) first ??= page.pageNumber;
+    if (end <= limit) {
+      return {
+        page_number: first,
+        ...(first !== page.pageNumber && { end_page_number: page.pageNumber }),
+      };
+    }
+    offset = limit + 1; // fullText joins pages with one newline
+  }
+  throw new RangeError('Invalid PDF match offsets');
 }
