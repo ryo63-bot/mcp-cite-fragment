@@ -31,20 +31,38 @@ export const LANG_CONFIG: Record<'ja' | 'en', LangConfig> = {
   },
 };
 
-export interface GenerateInput {
+export interface CitationHint {
+  source_version?: string;
+  start_index?: number;
+  end_index?: number;
+  page_hint?: number;
+}
+
+export interface SourceLocation {
+  source_version?: string;
+  start_index?: number;
+  end_index?: number;
+  hint_used?: boolean;
+  source_origin?: 'remote' | 'provided';
+}
+
+export interface GenerateInput extends CitationHint {
+  source_text?: string;
+  source_pages?: string[];
   url: string;
   cited_text: string;
   lang?: Lang;
   context_count?: number;
 }
 
-export interface GenerateSuccess {
+export interface GenerateSuccess extends SourceLocation {
   fragment_url: string;
   detected_lang: Lang;
   is_unique: boolean;
   context_used: boolean;
   match_count: number;
   page_number?: number;
+  end_page_number?: number;
   /** The actual text found on the page (original, pre-normalization) */
   matched_text?: string;
   /** Text surrounding the match for context verification */
@@ -53,13 +71,18 @@ export interface GenerateSuccess {
   robots_warning?: boolean;
 }
 
-export interface VerifyClaimInput {
+export interface VerifyClaimInput extends CitationHint {
+  quote?: string;
   url: string;
   claim: string;
   lang?: Lang;
 }
 
-export interface ClaimVerification {
+export interface ClaimVerification extends SourceLocation {
+  candidates?: import('./lib/retrieval.js').Candidate[];
+  assessment?: import('./lib/decision.js').Assessment;
+  evidence?: import('./lib/retrieval.js').Candidate;
+  quote?: string;
   claim: string;
   url: string;
   status: 'verified' | 'not_found' | 'fetch_failed';
@@ -67,6 +90,7 @@ export interface ClaimVerification {
   matched_text?: string;
   surrounding_context?: string;
   page_number?: number;
+  end_page_number?: number;
   message?: string;
   /** True if the URL path is disallowed by the site's robots.txt */
   robots_warning?: boolean;
@@ -83,6 +107,7 @@ export interface VerifyClaimsResult {
 }
 
 export type GenerateErrorCode =
+  | 'AMBIGUOUS'
   | 'NOT_FOUND'
   | 'FETCH_FAILED'
   | 'INVALID_URL'

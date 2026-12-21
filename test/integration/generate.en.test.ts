@@ -5,12 +5,13 @@ vi.mock('../../src/lib/fetcher.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/lib/fetcher.js')>();
   return {
     ...actual,
-    fetchPage: vi.fn(),
+    requestPage: vi.fn(),
+    isDisallowedByRobots: vi.fn().mockResolvedValue(false),
   };
 });
 
-import { fetchPage } from '../../src/lib/fetcher.js';
-const mockFetchPage = vi.mocked(fetchPage);
+import { requestPage } from '../../src/lib/fetcher.js';
+const mockFetchPage = vi.mocked(requestPage);
 
 function wrapHtml(body: string): string {
   return `<!DOCTYPE html><html lang="en"><head><title>Test</title></head><body><article>${body}</article></body></html>`;
@@ -22,10 +23,8 @@ beforeEach(() => {
 
 describe('generate_text_fragment English integration', () => {
   test('unique match returns fragment URL without context', async () => {
-    const html = wrapHtml(
-      '<p>The quick brown fox jumps over the lazy dog.</p>',
-    );
-    mockFetchPage.mockResolvedValue(html);
+    const html = wrapHtml('<p>The quick brown fox jumps over the lazy dog.</p>');
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.com/article',
@@ -43,10 +42,8 @@ describe('generate_text_fragment English integration', () => {
   });
 
   test('non-unique match adds context prefix/suffix', async () => {
-    const html = wrapHtml(
-      '<p>The first brown fox jumped. Then the second brown fox ran.</p>',
-    );
-    mockFetchPage.mockResolvedValue(html);
+    const html = wrapHtml('<p>The first brown fox jumped. Then the second brown fox ran.</p>');
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.com/article',
@@ -63,10 +60,8 @@ describe('generate_text_fragment English integration', () => {
   });
 
   test('dash in cited text is percent-encoded', async () => {
-    const html = wrapHtml(
-      '<p>This is a well-known fact about state-of-the-art technology.</p>',
-    );
-    mockFetchPage.mockResolvedValue(html);
+    const html = wrapHtml('<p>This is a well-known fact about state-of-the-art technology.</p>');
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.com/article',
@@ -83,7 +78,7 @@ describe('generate_text_fragment English integration', () => {
     const longText =
       'The rapid advancement of artificial intelligence technology has transformed the way we work and communicate across all industries';
     const html = wrapHtml(`<p>${longText}</p>`);
-    mockFetchPage.mockResolvedValue(html);
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.com/article',
@@ -98,7 +93,7 @@ describe('generate_text_fragment English integration', () => {
 
   test('NOT_FOUND when cited text is missing', async () => {
     const html = wrapHtml('<p>This page has completely different content.</p>');
-    mockFetchPage.mockResolvedValue(html);
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.com/article',
@@ -124,7 +119,7 @@ describe('generate_text_fragment English integration', () => {
 
   test('TEXT_TOO_SHORT for very short cited text', async () => {
     const html = wrapHtml('<p>Hello world</p>');
-    mockFetchPage.mockResolvedValue(html);
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.com/article',
@@ -151,10 +146,8 @@ describe('generate_text_fragment English integration', () => {
   });
 
   test('case-insensitive matching for English', async () => {
-    const html = wrapHtml(
-      '<p>Machine Learning is transforming industries worldwide.</p>',
-    );
-    mockFetchPage.mockResolvedValue(html);
+    const html = wrapHtml('<p>Machine Learning is transforming industries worldwide.</p>');
+    mockFetchPage.mockResolvedValue({ body: html, headers: new Headers() });
 
     const result = await generateTextFragment({
       url: 'https://example.com/article',

@@ -1,6 +1,6 @@
 {
   "name": "mcp-cite-fragment",
-  "version": "1.0.0",
+  "version": "1.5.0",
   "description": "MCP server for verifying claims against source documents and generating citation links with W3C Text Fragments",
   "type": "module",
   "main": "dist/index.js",
@@ -10,7 +10,8 @@
   "files": [
     "dist",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "docs/gemini-decisions.md"
   ],
   "scripts": {
     "build": "tsc",
@@ -24,7 +25,11 @@
     "lint": "eslint src/ test/",
     "lint:fix": "eslint src/ test/ --fix",
     "format": "prettier --write 'src/**/*.ts' 'test/**/*.ts'",
-    "audit:security": "npm audit --omit=dev --audit-level=high"
+    "audit:security": "npm audit --omit=dev --audit-level=high",
+    "bench": "npm run build && node docs/bench.mjs",
+    "test:browser": "npm run build && node test/e2e-browser.mjs",
+    "eval": "npm run build && node docs/eval.mjs",
+    "bench:decisions": "npm run build && node docs/bench-decisions.mjs"
   },
   "keywords": [
     "mcp",
@@ -47,24 +52,28 @@
     "url": "https://github.com/ryo63-bot/mcp-cite-fragment/issues"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.1",
-    "@mozilla/readability": "^0.5.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@mozilla/readability": "^0.6.0",
+    "google-auth-library": "^10.9.1",
     "linkedom": "^0.18.9",
     "pdf-lib": "^1.17.1",
     "pdf-parse": "^2.4.5",
-    "zod": "^3.24.4"
+    "playwright-core": "^1.66.1",
+    "pngjs": "^7.0.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.15.3",
     "@types/pdf-parse": "^1.1.5",
+    "@types/pngjs": "^6.0.5",
     "eslint": "^9.25.1",
     "prettier": "^3.5.3",
-    "tsx": "^4.19.4",
+    "tsx": "^4.21.0",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.58.1",
-    "vitest": "^3.1.3"
+    "vitest": "^4.1.12"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.16.0 <21 || >=22.3.0"
   }
 }

@@ -7,3 +7,16 @@ coverage
 .DS_Store
 *.md
 !package.json
+
+tmp
+.env*
+.npmrc
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
+application_default_credentials.json
+service-account*.json
+credentials.json
+*.tgz

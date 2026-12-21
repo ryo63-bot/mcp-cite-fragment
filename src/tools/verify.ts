@@ -1,166 +1,79 @@
-import type {
-  VerifyClaimInput,
-  ClaimVerification,
-  VerifyClaimsResult,
-  Lang,
-} from '../types.js';
-import { LANG_CONFIG } from '../types.js';
-import { fetchPage, fetchPdf, isPdfUrl, isDisallowedByRobots } from '../lib/fetcher.js';
-import { extractText } from '../lib/extractor.js';
-import { extractPdfText } from '../lib/pdf-extractor.js';
-import { detectLanguage } from '../lib/detector.js';
-import { findMatches } from '../lib/matcher.js';
-import { getContext } from '../lib/context/index.js';
-import { buildFragment } from '../lib/fragment.js';
-import { truncateAtBlockBoundary } from '../lib/boundary.js';
-
-const MAX_URL_LENGTH = 2000;
-
-/** Cache fetched pages within a single verify_claims call */
-interface PageCache {
-  text: string;
-  lang: Lang;
-  isPdf: boolean;
-  pdfPages?: Array<{ pageNumber: number; text: string }>;
-  robotsWarning: boolean;
-}
+import type { VerifyClaimInput, ClaimVerification, VerifyClaimsResult } from '../types.js';
+import { getDocument, processUrls } from '../lib/documents.js';
+import { timing } from '../lib/metrics.js';
+import { assess, type Options } from '../lib/decision.js';
+import { retrieve } from '../lib/retrieval.js';
+import { locate } from './generate.js';
 
 export async function verifyClaims(
   claims: VerifyClaimInput[],
+  options: Options = {},
 ): Promise<VerifyClaimsResult> {
-  const pageCache = new Map<string, PageCache>();
-  const results: ClaimVerification[] = [];
+  const start = performance.now();
+  const groups = new Map<string, number[]>();
+  claims.forEach(({ url }, index) => {
+    const key = url.split('#')[0];
+    const group = groups.get(key) ?? [];
+    group.push(index);
+    groups.set(key, group);
+  });
 
-  for (const { url, claim, lang: langHint } of claims) {
-    // Reuse cached page data for same URL
-    let cached = pageCache.get(url);
-    if (!cached) {
-      const fetched = await fetchAndCache(url);
-      if (fetched) {
-        cached = fetched;
-        pageCache.set(url, cached);
+  const results: ClaimVerification[] = new Array(claims.length);
+  await processUrls([...groups.keys()], async (key) => {
+    const cached = await getDocument(key).catch(() => null);
+    const indices = groups.get(key)!;
+    for (const index of indices) {
+      try {
+        results[index] = verifyOne(claims[index], cached, key);
+      } catch (error) {
+        const { url, claim } = claims[index];
+        results[index] = {
+          url,
+          claim,
+          status: 'not_found',
+          message: error instanceof Error ? error.message : '引用の処理に失敗しました',
+        };
       }
     }
-
+    if (!options.mode || options.mode === 'exact') return;
     if (!cached) {
-      results.push({
-        claim,
-        url,
-        status: 'fetch_failed',
-        message: 'ページの取得に失敗しました',
-      });
-      continue;
+      for (const i of indices)
+        results[i].assessment = { status: 'not_evaluated', reason: 'fetch_failed' };
+      return;
     }
-
-    const detectedLang: Lang =
-      langHint && langHint !== 'unknown' ? langHint : cached.lang;
-    const effectiveLang = detectedLang === 'unknown' ? 'en' : detectedLang;
-    const config = LANG_CONFIG[effectiveLang as 'ja' | 'en'];
-
-    if (claim.length < config.minCitedLength) {
-      results.push({
-        claim,
-        url,
-        status: 'not_found',
-        message: `テキストが短すぎます（最小: ${config.minCitedLength}文字）`,
-      });
-      continue;
+    const t = performance.now();
+    let ranked;
+    try {
+      ranked = retrieve(
+        cached,
+        key,
+        indices.map((i) => results[i]),
+        options.top_k ?? 3,
+      );
+    } catch {
+      for (const i of indices)
+        results[i].assessment = { status: 'not_evaluated', reason: 'retrieval_failed' };
+      return;
     }
-
-    const { matchCount, positions } = findMatches(
-      cached.text,
-      claim,
-      effectiveLang,
-    );
-
-    if (matchCount === 0) {
-      results.push({
-        claim,
-        url,
-        status: 'not_found',
-        message: '引用テキストがページ内に見つかりません',
-      });
-      continue;
-    }
-
-    // Build fragment URL
-    let fragmentUrl: string;
-    let pageNumber: number | undefined;
-
-    if (cached.isPdf && cached.pdfPages) {
-      // Find which page
-      let matchPage = 1;
-      for (const page of cached.pdfPages) {
-        const pm = findMatches(page.text, claim, effectiveLang);
-        if (pm.matchCount > 0) {
-          matchPage = page.pageNumber;
-          break;
+    timing('retrieval', t, indices.length);
+    const decisions = new Map<string, ReturnType<typeof assess>>();
+    await Promise.all(
+      indices.map(async (i, j) => {
+        const row = results[i];
+        row.candidates = ranked[j];
+        row.source_version = cached.source_version;
+        if (cached.robotsWarning) row.robots_warning = true;
+        const signature = JSON.stringify([row.claim, ranked[j].map((c) => c.id)]);
+        let pending = decisions.get(signature);
+        if (!pending) {
+          pending = assess(key, cached.redirected, row.claim, ranked[j], options);
+          decisions.set(signature, pending);
         }
-      }
-      fragmentUrl = `${url}#page=${matchPage}`;
-      pageNumber = matchPage;
-    } else {
-      // HTML: build text fragment
-      const isUnique = matchCount === 1;
-      let contextBefore = '';
-      let contextAfter = '';
-      const ctxCount = config.contextCount;
-
-      if (!isUnique && positions.length > 0) {
-        const matchPos = positions[0];
-        const beforeText = truncateAtBlockBoundary(
-          cached.text.slice(Math.max(0, matchPos - 200), matchPos),
-          'before',
-        );
-        const afterText = truncateAtBlockBoundary(
-          cached.text.slice(
-            matchPos + claim.length,
-            matchPos + claim.length + 200,
-          ),
-          'after',
-        );
-        contextBefore = getContext(beforeText, 'before', ctxCount, effectiveLang);
-        contextAfter = getContext(afterText, 'after', ctxCount, effectiveLang);
-      }
-
-      const fragment = buildFragment({
-        citedText: claim,
-        lang: effectiveLang,
-        isUnique,
-        contextBefore,
-        contextAfter,
-      });
-
-      fragmentUrl = `${url}${fragment}`;
-      if (fragmentUrl.length > MAX_URL_LENGTH) {
-        fragmentUrl = url; // fallback to plain URL
-      }
-    }
-
-    // Extract matched text and surrounding context
-    const matchPos = positions[0];
-    const matchedText = cached.text.slice(matchPos, matchPos + claim.length);
-    const ctxStart = Math.max(0, matchPos - 100);
-    const ctxEnd = Math.min(
-      cached.text.length,
-      matchPos + claim.length + 100,
+        row.assessment = await pending;
+        row.evidence = ranked[j].find((c) => c.id === row.assessment?.candidate_id);
+      }),
     );
-    const surroundingContext = cached.text
-      .slice(ctxStart, ctxEnd)
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    results.push({
-      claim,
-      url,
-      status: 'verified',
-      fragment_url: fragmentUrl,
-      matched_text: matchedText,
-      surrounding_context: surroundingContext,
-      page_number: pageNumber,
-      ...(cached.robotsWarning && { robots_warning: true }),
-    });
-  }
+  });
 
   const summary = {
     total: results.length,
@@ -169,31 +82,42 @@ export async function verifyClaims(
     fetch_failed: results.filter((r) => r.status === 'fetch_failed').length,
   };
 
+  timing('verify_total', start, claims.length);
   return { results, summary };
 }
 
-async function fetchAndCache(url: string): Promise<PageCache | null> {
-  try {
-    const robotsWarning = await isDisallowedByRobots(url);
-
-    if (isPdfUrl(url)) {
-      const buffer = await fetchPdf(url);
-      const pdfResult = await extractPdfText(buffer);
-      const lang = detectLanguage(pdfResult.fullText);
-      return {
-        text: pdfResult.fullText,
-        lang,
-        isPdf: true,
-        pdfPages: pdfResult.pages,
-        robotsWarning,
-      };
-    } else {
-      const html = await fetchPage(url);
-      const text = extractText(html, url);
-      const lang = detectLanguage(text);
-      return { text, lang, isPdf: false, robotsWarning };
-    }
-  } catch {
-    return null;
+function verifyOne(
+  input: VerifyClaimInput,
+  doc: Awaited<ReturnType<typeof getDocument>> | null,
+  base: string,
+): ClaimVerification {
+  const { url, claim, quote } = input;
+  const info = { url, claim, ...(quote && { quote }) };
+  if (!doc) return { ...info, status: 'fetch_failed', message: 'ページの取得に失敗しました' };
+  const result = locate({ ...input, cited_text: quote ?? claim }, doc, base, 'remote');
+  if ('error' in result) {
+    if (result.error === 'ENCODE_TOO_LONG')
+      return { ...info, status: 'verified', fragment_url: base, message: result.message };
+    return { ...info, status: 'not_found', message: result.message };
   }
+  return { ...info, ...result, status: 'verified' };
+}
+
+export async function findEvidence(input: VerifyClaimInput, top_k = 3) {
+  const {
+    results: [result],
+  } = await verifyClaims([input], { mode: 'semantic', top_k });
+  return {
+    url: input.url,
+    claim: input.claim,
+    source_version: result.source_version,
+    status:
+      result.status === 'fetch_failed'
+        ? 'fetch_failed'
+        : result.candidates?.length
+          ? 'found'
+          : 'not_found',
+    candidates: result.candidates ?? [],
+    robots_warning: result.robots_warning,
+  };
 }
